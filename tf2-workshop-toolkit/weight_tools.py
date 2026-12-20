@@ -459,8 +459,6 @@ def register():
     bpy.types.Scene.weight_assign_value = bpy.props.FloatProperty(
         name='Weight', default=0.25, min=0.0, max=1.0,
         description='Final target bone weight on selected vertices. Soft Radius blends nearby weights toward this value; remaining bone weights share the remainder, max 3 influences')
-    weight_experimental.register()
-    weight_radius.register()
     for cls in classes:
         bpy.utils.register_class(cls)
 
@@ -469,5 +467,3 @@ def unregister():
     del bpy.types.Scene.weight_assign_value
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-    weight_experimental.unregister()
-    weight_radius.unregister()

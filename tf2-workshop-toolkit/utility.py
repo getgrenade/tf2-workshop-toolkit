@@ -53,7 +53,7 @@ def _collect_asset_materials(asset_name):
 def _force_show(colls, objs):
     """Unhide collections and objects, return state for restore."""
     coll_state = [(c, c.hide_viewport, c.hide_render) for c in colls]
-    obj_state  = [(o, o.hide_viewport, o.hide_render) for o in objs]
+    obj_state  = [(o, o.hide_viewport, o.hide_render, o.hide_get()) for o in objs]
     for c in colls:
         c.hide_viewport = False
         c.hide_render   = False
@@ -68,7 +68,8 @@ def _restore_show(coll_state, obj_state):
     for c, hv, hr in coll_state:
         c.hide_viewport = hv
         c.hide_render   = hr
-    for o, hv, hr in obj_state:
+    for o, hv, hr, hidden in obj_state:
+        o.hide_set(hidden)
         o.hide_viewport = hv
         o.hide_render   = hr
 
@@ -270,6 +271,9 @@ class UTILITY_OT_GenTempDiffuse(Operator):
 
     @classmethod
     def poll(cls, context):
+        if context.mode != "OBJECT":
+            cls.poll_message_set("Switch to Object Mode first")
+            return False
         return bool(context.scene.tf2_assets) and bpy.data.is_saved
 
     def invoke(self, context, event):
@@ -748,7 +752,7 @@ class UTILITY_OT_AddArmatureModifier(Operator):
             return {"CANCELLED"}
 
         for obj in selected_meshes:
-            for mod in obj.modifiers:
+            for mod in list(obj.modifiers):
                 if mod.type == "ARMATURE":
                     obj.modifiers.remove(mod)
             arm_mod = obj.modifiers.new(name="Armature", type="ARMATURE")
@@ -785,6 +789,9 @@ class UTILITY_OT_ExportPreviewFBX(Operator):
             return False
         if not context.scene.tf2_assets:
             cls.poll_message_set("Create a cosmetic asset or spawn a reference merc first")
+            return False
+        if context.mode != "OBJECT":
+            cls.poll_message_set("Switch to Object Mode first")
             return False
         return True
 
@@ -828,7 +835,7 @@ class UTILITY_OT_ExportPreviewFBX(Operator):
             return {"CANCELLED"}
 
         # Force-show all objects so the exporter can see them
-        prev_hide = [(o, o.hide_viewport, o.hide_render) for o in export_objs]
+        prev_hide = [(o, o.hide_viewport, o.hide_render, o.hide_get()) for o in export_objs]
         for obj in export_objs:
             obj.hide_viewport = False
             obj.hide_render   = False
@@ -865,7 +872,8 @@ class UTILITY_OT_ExportPreviewFBX(Operator):
             except Exception: pass
         context.view_layer.objects.active = prev_active
 
-        for obj, hv, hr in prev_hide:
+        for obj, hv, hr, hidden in prev_hide:
+            obj.hide_set(hidden)
             obj.hide_viewport = hv
             obj.hide_render   = hr
 

@@ -19,7 +19,9 @@ class Toolkit_Preferences(bpy.types.AddonPreferences):
         box.label(text="Hotkey Settings", icon="PREFERENCES")
 
         wm = context.window_manager
-        kc = wm.keyconfigs.addon
+        # Edits to the user keyconfig are saved with the preferences; edits to
+        # the add-on keyconfig are lost on restart or reload.
+        kc = wm.keyconfigs.user
         if not kc:
             return
 

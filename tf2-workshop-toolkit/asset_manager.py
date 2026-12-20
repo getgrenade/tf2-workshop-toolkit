@@ -475,6 +475,10 @@ class TF2_OT_BakeAssetNormal(Operator):
                         f"Collection '{self.asset_name}_lod0' not found.")
             return {"CANCELLED"}
 
+        with bake_tools.object_mode(context):
+            return self._bake(context, bake_tools, props, low_coll)
+
+    def _bake(self, context, bake_tools, props, low_coll):
         low_meshes = [o for o in low_coll.objects
                       if o.type == "MESH"]
         if not low_meshes:
@@ -500,7 +504,7 @@ class TF2_OT_BakeAssetNormal(Operator):
         # (collection, attr, original_value)
         coll_state = [(c, "hide_viewport", c.hide_viewport) for c in colls_to_show] +                      [(c, "hide_render",   c.hide_render)   for c in colls_to_show]
         # (object, attr, original_value)
-        obj_state  = [(o, "hide_viewport", o.hide_viewport) for o in all_objs] +                      [(o, "hide_render",   o.hide_render)   for o in all_objs] +                      [(o, "hide_set",      None)            for o in all_objs]
+        obj_state  = [(o, "hide_viewport", o.hide_viewport) for o in all_objs] +                      [(o, "hide_render",   o.hide_render)   for o in all_objs] +                      [(o, "hide_set",      o.hide_get())    for o in all_objs]
 
         try:
             # Unhide collections
@@ -539,11 +543,7 @@ class TF2_OT_BakeAssetNormal(Operator):
                 img_name = f"{mat.name}_normal" if mat else "normal_bake"
                 img_groups.setdefault(img_name, []).append(bset)
 
-            # Expose first image name for composite/save buttons.
-            # output_name is a StringProperty — safe to set now.
-            # composite_base_pick is a dynamic EnumProperty that only accepts
-            # values present in bpy.data.images at the moment of assignment,
-            # so it must be set AFTER the bake loop creates the image.
+            # Expose first image name for the save buttons.
             first_img = next(iter(img_groups), "normal_bake")
             props.output_name = first_img
 
@@ -562,9 +562,10 @@ class TF2_OT_BakeAssetNormal(Operator):
                     o.hide_set(True)
 
                 try:
-                    result = bake_tools._run_bake_sets(
-                        self, context, group_sets, img_name, props
-                    )
+                    with bake_tools._without_own_normal_map(group_sets, img_name):
+                        result = bake_tools._run_bake_sets(
+                            self, context, group_sets, img_name, props
+                        )
                 finally:
                     for o, hv, hr in saved_hide:
                         o.hide_viewport = hv
@@ -573,10 +574,6 @@ class TF2_OT_BakeAssetNormal(Operator):
 
                 if result != {"FINISHED"}:
                     break
-
-            # Now the image exists — safe to set the enum picker.
-            if bpy.data.images.get(first_img):
-                props.composite_base_pick = first_img
 
             # Wire each unique material to its correctly-named bake image
             if result == {"FINISHED"}:
@@ -598,7 +595,7 @@ class TF2_OT_BakeAssetNormal(Operator):
             # Restore object visibility
             for o, attr, val in obj_state:
                 if attr == "hide_set":
-                    pass  # hide_set is write-only; viewport/render flags cover it
+                    o.hide_set(val)
                 else:
                     setattr(o, attr, val)
 

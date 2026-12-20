@@ -75,8 +75,8 @@ HELP_TEXT = {
         "Tangent Normal bakes high-poly detail onto a low-poly mesh.",
         "Select matching name_low and name_high meshes.",
         "Or use an asset's bake icon for its LOD0/high collections.",
-        "Bevel Normal: select one mesh to bake rounded edges.",
-        "Composite blends a bevel bake into a tangent normal map.",
+        "Bevels: in Edit Mode select an edge or face loop, then Bake Selected Bevels.",
+        "It writes {material}_normal_bevels; the main normal map is untouched.",
         "Use Y- for TF2. Save your .blend to write textures to disk.",
     ),
 }

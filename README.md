@@ -31,7 +31,30 @@ installation to load the new code. Build again whenever you want a fresh ZIP.
 
 For command-line builds without the closing pause, run `build.bat --no-pause`.
 
-## Testing changes locally (Windows, Blender 5.2)
+## Developing without reinstalling (Windows, Blender 5.2)
+
+Double-click `dev-link.bat` once. It replaces the installed copy in
+`%APPDATA%\Blender Foundation\Blender\5.2\scripts\addons` with a link to the
+`tf2-workshop-toolkit` source folder in this repository. The old installed
+copy is moved to `scripts\addon_backups`, not deleted. No administrator rights
+are needed.
+
+After that, opening Blender 5.2 normally always loads the code as it is on
+disk. In an open session, **F3 → Reload Scripts** picks up your edits without
+restarting; so does unticking and re-ticking the add-on, which is quicker
+because it leaves your other add-ons alone. Scene settings and registered
+assets are kept. If an edit has an error, the panels disappear and the error is
+printed in **Window → Toggle System Console**; fix it and reload again.
+If Workshop Toolkit isn't ticked in **Preferences → Add-ons**,
+enable it once; Blender remembers it.
+
+Don't use **Install from Disk** for this add-on while linked: it would unpack
+the ZIP over the source files in this repository.
+
+To go back to a release copy, run `dev-link.bat --unlink` and install the ZIP
+from `dist` as usual.
+
+## Testing changes in a throwaway session (Windows, Blender 5.2)
 
 Double-click `test-in-blender.cmd` to open standalone Blender 5.2 with the
 current repository copy enabled. You can also drag a `.blend` file onto the
@@ -188,7 +211,7 @@ Quick material operations without digging into the Shader Editor.
 
 ### Bake Tools
 
-Tangent normal baking and bevel normal baking, plus a compositor to blend the two together.
+Tangent normal baking, plus per-edge bevel baking stamped non-destructively onto a copy of the normal map.
 
 #### Shared Settings (top bar)
 
@@ -214,19 +237,29 @@ The live bake-set preview below the button shows exactly which low bakes against
 
 #### Bevel Normal
 
-Bakes a bevel shader normal map on a single mesh. Only works with one mesh selected (active).
+Fixes edges that a very low-poly mesh can't bake cleanly (cylinder rims and similar) by stamping a Bevel-shader bake onto just those edges. The main `{material}_normal` is never modified; the result goes to `{material}_normal_bevels`.
 
-- **Samples** — ray count for the Bevel shader (2–32)
-- **Radius** — bevel radius in Blender units
-- Output named `{object}_bevel`
+1. Bake the main normal map as usual.
+2. Enter Edit Mode on the low mesh and select what to fix:
+   - **Edge / vertex mode:** the selected edges (e.g. an edge loop).
+   - **Face mode:** only the boundary edges of the selected faces (a face loop gives its two border loops).
+3. Press **Bake Selected Bevels**. Repeat for more edges; each press adds to the same result.
 
-#### Composite
+The edges don't need to be marked sharp. They are treated as sharp on a temporary
+copy during the bake; the low mesh keeps its own shading and the result is baked for it.
 
-Blends the bevel normal onto the base tangent normal using Reoriented Normal Blending (RNB). This adds soft edge highlights from the bevel bake on top of the high-poly detail from the tangent bake.
+Settings:
 
-- Pick the base (`_normal`) and bevel (`_bevel`) images from the dropdowns
-- **Mask Blur** — softens the bevel mask edges (0 = hard, higher = softer transition)
-- **Auto-save** — writes the composited result to disk immediately
+- **Samples / Radius** — Bevel shader rays and radius (Blender units)
+- **Cage / Ray** — cage extrusion and max ray distance used only for bevel bakes, independent of the Tangent Normal cage. Keep it small.
+- **Cover** — how far from the edge the bevel fully hides the main normal map, as a multiple of Radius. Raise it if the map's details crowd the bevel
+- **Blend** — how far past the bevel its shading eases into the main normal map, as a multiple of Radius. It only matters where the main map doesn't already shade the edge as hard, e.g. a map baked without a high poly. Raise it if you see a soft band, lower it to keep the change local
+
+Within Cover the bevel fully replaces the main normal map, so it looks the same however busy or rounded the map is there. The map's own details return smoothly after that, without a visible border. If the high poly's edge doesn't line up with the low's, the jagged line this leaves beside the edge is cleaned up too. Select all the loops you want on one part together for the best shading between them.
+
+Buttons under the bake button: **Undo last** stamp, **Rebuild** (recomposes `_bevels` from the current main bake), **Clear** all stamps, **Save _bevels** (writes `/bakes/{material}_normal_bevels.tga` next to the original), and the 💾 toggle to auto-save after every stamp.
+
+Stamps are kept in packed `{material}_normal_bevel_layer` and `{material}_normal_bevel_ref` images, so re-baking the main normal map automatically rebuilds `_bevels` with your stamps on top.
 
 ---
 
@@ -352,4 +385,4 @@ automatically add or change an Armature modifier.
 |---|---|
 | LOD FBX exports | `<blend_dir>/mesh/<asset>_<lod>.fbx` |
 | Substance preview FBX | `<blend_dir>/bakes/<blend>_substance.fbx` |
-| Baked textures | `<blend_dir>/bakes/<name>.png` |
+| Baked textures | `<blend_dir>/bakes/<name>.tga` |
