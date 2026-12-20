@@ -21,7 +21,7 @@ import traceback
 import bpy
 from bpy.app.handlers import persistent
 from bpy.props import (
-    BoolProperty, FloatProperty, PointerProperty, StringProperty,
+    BoolProperty, EnumProperty, FloatProperty, PointerProperty, StringProperty,
 )
 from bpy.types import Operator, Panel, PropertyGroup
 
@@ -29,6 +29,8 @@ from . import bake_tools
 from .reproject import normal_texture
 
 MARK = "tf2_live_bevel"     # edge attribute: radius multiplier, 0 = not marked
+AREA = "tf2_live_area"      # face attribute: see _AREA_AUTO etc.
+_AREA_AUTO, _AREA_CLEAN, _AREA_KEEP = 0, 1, 2
 LIVE_SUFFIX = bake_tools.LIVE_SUFFIX
 _ROW = 1536                 # texels per row in the data textures, see item()
 _ERROR_HINT = "Stopped, see Window > Toggle System Console"
@@ -151,6 +153,8 @@ void main()
         bevel = unit(hard + (unit(b) - hard) * ease(dist, radius, radius * 1.25) * strength);
     }
   }
+  // Inside a cleaned area the main map is ignored; 2 tells the later passes.
+  if (frame.z > 0.5) blend = 2.0;
   // Blender's bake defines tangent space in the object's own, unscaled space,
   // from interpolated vectors that are not normalized. This is that basis,
   // moved to world space like a normal (frame.y = 1 / determinant).
@@ -204,7 +208,7 @@ float local_share(sampler2D grid, ivec2 p)
   return mix(mix(s[0], s[1], f.x), mix(s[2], s[3], f.x), f.y);
 }
 
-struct Pixel { vec3 main_n; vec3 beveled; vec3 hard; float blend; float priority; };
+struct Pixel { vec3 main_n; vec3 beveled; vec3 hard; float blend; float priority; bool clean; };
 
 bool load(ivec2 p, out Pixel o)
 {
@@ -213,6 +217,7 @@ bool load(ivec2 p, out Pixel o)
   o.beveled = unit(b.rgb * 2.0 - 1.0);
   o.hard = unit(h.rgb * 2.0 - 1.0);
   o.blend = min(b.a, 1.0);
+  o.clean = b.a > 1.5;
   o.priority = h.a;
   return b.a > 0.0;
 }
@@ -227,7 +232,7 @@ void main()
     for (int x = 0; x < cell; x++) {
       ivec2 p = first + ivec2(x, y);
       Pixel o;
-      if (any(greaterThanEqual(p, size)) || !load(p, o)) continue;
+      if (any(greaterThanEqual(p, size)) || !load(p, o) || o.clean) continue;
       vec3 bend = o.beveled - o.hard, tilt = o.hard - UP;
       float bend2 = dot(bend, bend);
       if (second == 0) {
@@ -268,6 +273,10 @@ void main()
   out_color = texelFetch(base_in, p, 0);
   Pixel o;
   if (!load(p, o)) return;
+  if (o.clean) {
+    out_color.rgb = o.beveled * 0.5 + 0.5;
+    return;
+  }
   vec3 start = unit(UP + (o.hard - UP) * local_share(grid_in, p));
   start = unit(start + (o.beveled - o.hard) * local_share(grid2_in, p));
   float drop = smooth01((o.priority - 0.3) / 0.2);
@@ -299,7 +308,7 @@ def _shader(name):
         for i, (kind, attr) in enumerate((
                 ("VEC2", "uv"), ("VEC3", "pos"), ("VEC3", "hard_normal"),
                 ("VEC3", "normal"), ("VEC3", "tangent"), ("VEC3", "scaled_normal"),
-                ("VEC3", "scaled_tangent"), ("VEC2", "signs"), ("VEC4", "ranges"))):
+                ("VEC3", "scaled_tangent"), ("VEC3", "signs"), ("VEC4", "ranges"))):
             info.vertex_in(i, kind, attr)
         info.vertex_out(varying)
         for i, tex in enumerate(("tris", "edges", "near_tris", "near_edges")):
@@ -311,7 +320,7 @@ def _shader(name):
         info.vertex_source("""void main() {
             v_pos = pos; v_hard = hard_normal; v_normal = normal; v_tangent = tangent;
             v_scaled_normal = scaled_normal; v_scaled_tangent = scaled_tangent;
-            lists = ranges; frame = vec4(signs, 0.0, 0.0);
+            lists = ranges; frame = vec4(signs, 0.0);
             gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0); }""")
         info.fragment_source(_BEVEL_FRAG)
     else:
@@ -413,6 +422,29 @@ def _shells(vert_count, edges):
     return label
 
 
+def _enclosed(mesh, marked):
+    """
+    Per face: how much of the mesh's area lies in the piece of surface that
+    marked edges cut out around it; infinite if they don't cut anything off.
+    """
+    import numpy as np
+    count = len(mesh.polygons)
+    edge = _get(mesh.loops, "edge_index", 1, np.int32)
+    face = np.repeat(np.arange(count), _get(mesh.polygons, "loop_total", 1, np.int32))
+    order = np.argsort(edge, kind="stable")
+    edge, face = edge[order], face[order]
+    shared = edge[1:] == edge[:-1]
+    pairs = np.stack((face[:-1], face[1:]), axis=1)[shared]
+    open_edge = ~np.isin(edge[1:][shared], marked)
+    piece = _shells(count, pairs[open_edge])
+    shell = _shells(count, pairs)
+    area = _get(mesh.polygons, "area", 1, np.float32).astype(np.float64)
+    size = np.bincount(piece, weights=area, minlength=count)[piece]
+    # A shell in one piece keeps the same label for all of its faces.
+    split = np.bincount(shell, weights=piece != shell, minlength=count)[shell] > 0
+    return np.where(split, size / max(area.sum(), 1e-20), np.inf).astype(np.float32)
+
+
 def _tangents(points, uvs, positions, normals):
     """
     MikkTSpace tangents and signs per corner of separate triangles, as Cycles
@@ -448,9 +480,11 @@ def _read_object(obj, material, depsgraph):
             return None
         mesh.calc_loop_triangles()
         corners = _get(mesh.loop_triangles, "loops", 3, np.int32)
+        faces = _get(mesh.loop_triangles, "polygon_index", 1, np.int32)
         if len(obj.material_slots) > 1:
             slots = [i for i, slot in enumerate(obj.material_slots) if slot.material == material]
-            corners = corners[np.isin(_get(mesh.loop_triangles, "material_index", 1, np.int32), slots)]
+            used = np.isin(_get(mesh.loop_triangles, "material_index", 1, np.int32), slots)
+            corners, faces = corners[used], faces[used]
         corners = corners.reshape(-1)
         # The object's location doesn't matter, its scale does.
         matrix = np.array(obj.matrix_world.to_3x3(), dtype=np.float32)
@@ -471,7 +505,13 @@ def _read_object(obj, material, depsgraph):
             attribute.data.foreach_get("value", marks)
         marked = np.flatnonzero(marks > 0.0)
         hard = normals
+        enclosed = np.full(len(mesh.polygons), np.inf, dtype=np.float32)
+        choice = np.zeros(len(mesh.polygons), dtype=np.int32)
+        attribute = mesh.attributes.get(AREA)
+        if attribute is not None and attribute.domain == "FACE":
+            attribute.data.foreach_get("value", choice)
         if len(marked):
+            enclosed = _enclosed(mesh, marked)
             # Only this evaluated copy gets sharp edges, never the object.
             bake_tools._sharpen_mesh(mesh, marked.tolist())
             hard = _get(mesh.corner_normals, "vector", 3, np.float32)[corners]
@@ -491,6 +531,8 @@ def _read_object(obj, material, depsgraph):
             "signs": np.stack((signs, np.full(len(signs), 1.0 / side, np.float32)),
                               axis=1).reshape((-1, 3, 2)),
             "shell": shell[points[::3]],
+            "enclosed": enclosed[faces],
+            "choice": choice[faces],
             "edges": world[edge_verts[marked]],
             "marks": marks[marked],
             "edge_shell": shell[edge_verts[marked][:, 0]],
@@ -608,12 +650,17 @@ def _bevel_batch(geo, settings):
         _cache["edges_tex"] = _data_texture(edges.reshape((-1, 4)))
     reach = settings.radius * (max(settings.cover, 1.25) + settings.blend)
     key = (_round_up(settings.radius), _round_up(reach))
-    if _cache.get("lists_key") != key:
+    clean = geo["choice"] == _AREA_CLEAN
+    if settings.clean:
+        clean |= (geo["choice"] == _AREA_AUTO) & (geo["enclosed"] <= settings.clean_size)
+    signs = np.dstack((geo["signs"], np.repeat(clean[:, None], 3, axis=1))).astype(np.float32)
+    if _cache.get("lists_key") != key or not np.array_equal(_cache.get("clean"), clean):
         ranges, tris, edges = _near_lists(geo, *key)
+        _cache["clean"] = clean
         _cache["near_tris_tex"] = _index_texture(tris)
         _cache["near_edges_tex"] = _index_texture(edges)
         # Where UVs overlap, triangles near marked edges are drawn last.
-        order = np.argsort(ranges[:, 1] + ranges[:, 3] > 0, kind="stable")
+        order = np.argsort((ranges[:, 1] + ranges[:, 3] > 0) | clean, kind="stable")
 
         def corners(values):
             return np.ascontiguousarray(
@@ -623,7 +670,8 @@ def _bevel_batch(geo, settings):
             "uv": corners(geo["uv"]), "pos": corners(geo["pos"]),
             "hard_normal": corners(geo["hard"]),
             **{key: corners(geo[key]) for key in
-               ("normal", "tangent", "scaled_normal", "scaled_tangent", "signs")},
+               ("normal", "tangent", "scaled_normal", "scaled_tangent")},
+            "signs": corners(signs),
             "ranges": corners(np.repeat(ranges[:, None], 3, axis=1)),
         })
         _cache["lists_key"] = key
@@ -774,6 +822,14 @@ def refresh(context, wanted=("geometry", "base")):
     return image
 
 
+def _preview_rendering():
+    """
+    Blender draws material icons on another thread. Replacing the pixels of an
+    image it is using at that moment crashes Blender, so updates have to wait.
+    """
+    return not bpy.app.background and bpy.app.is_job_running("RENDER_PREVIEW")
+
+
 def request(*what):
     """Update the preview as soon as Blender is idle; many calls become one."""
     _dirty.update(what or ("settings",))
@@ -782,12 +838,15 @@ def request(*what):
 
 
 def _tick():
-    wanted = set(_dirty)
-    _dirty.clear()
     context = bpy.context
     settings = getattr(context.scene, "live_bevel", None)
     if settings is None or not settings.enabled:
+        _dirty.clear()
         return None
+    if _preview_rendering():
+        return 0.01
+    wanted = set(_dirty)
+    _dirty.clear()
     try:
         image = refresh(context, wanted)
         if image is None:
@@ -823,7 +882,10 @@ def start(context, material):
     settings.material = material
     settings.error = ""
     settings.enabled = True
-    _show(material, refresh(context))
+    if _preview_rendering():
+        request("geometry", "base", "show")
+    else:
+        _show(material, refresh(context))
     # Solid shading doesn't show normal maps.
     space = context.space_data
     if space is not None and space.type == "VIEW_3D" and space.shading.type in {"SOLID", "WIREFRAME"}:
@@ -960,6 +1022,16 @@ class LIVEBEVEL_Props(PropertyGroup):
         description="How far past that the shading eases into the main normal map, "
                     "as a multiple of Radius",
     )
+    clean: BoolProperty(
+        name="Clean Inside", default=False, update=_changed,
+        description="Ignore the main normal map in areas completely surrounded by marked "
+                    "edges, leaving only clean shading and the bevels",
+    )
+    clean_size: FloatProperty(
+        name="Max Size", default=0.25, min=0.001, max=1.0, subtype="FACTOR", update=_changed,
+        description="Leave larger areas alone, as a share of the mesh's surface. Otherwise one "
+                    "loop around a mesh would also clean everything on one side of it",
+    )
     show_marks: BoolProperty(
         name="Show Marked Edges", default=True,
         description="Draw marked edges in blue in Edit Mode",
@@ -1067,6 +1139,65 @@ class LIVEBEVEL_OT_Mark(Operator):
         return _start_or_report(self, context)
 
 
+class LIVEBEVEL_OT_Area(Operator):
+    bl_idname = "livebevel.area"
+    bl_label = "Clean or Keep Area"
+    bl_options = {"REGISTER", "UNDO"}
+
+    action: EnumProperty(items=[
+        ("CLEAN", "Clean Area", "Ignore the main normal map between the marked edges around "
+                                "the selected faces, whatever the size"),
+        ("KEEP", "Keep Detail", "Never clean the area between the marked edges around the "
+                                "selected faces"),
+        ("AUTO", "Automatic", "Let Clean Inside and Max Size decide for the area around the "
+                              "selected faces again"),
+    ])
+
+    @classmethod
+    def description(cls, _context, properties):
+        return properties.bl_rna.properties["action"].enum_items[properties.action].description
+
+    @classmethod
+    def poll(cls, context):
+        if not _ready(cls, context):
+            return False
+        if context.active_object.mode != "EDIT":
+            cls.poll_message_set("Enter Edit Mode and select a face inside the area")
+            return False
+        return True
+
+    def execute(self, context):
+        import bmesh
+        value = {"CLEAN": _AREA_CLEAN, "KEEP": _AREA_KEEP, "AUTO": _AREA_AUTO}[self.action]
+        count = 0
+        for obj in context.objects_in_mode_unique_data:
+            if obj.type != "MESH":
+                continue
+            bm = bmesh.from_edit_mesh(obj.data)
+            # Adding a layer invalidates faces fetched before it.
+            layer = bm.faces.layers.int.get(AREA) or bm.faces.layers.int.new(AREA)
+            marks = bm.edges.layers.float.get(MARK)
+            found = {face for face in bm.faces if face.select}
+            queue = list(found)
+            while queue:
+                for edge in queue.pop().edges:
+                    if marks and edge[marks] > 0.0:
+                        continue
+                    for face in edge.link_faces:
+                        if face not in found:
+                            found.add(face)
+                            queue.append(face)
+            for face in found:
+                face[layer] = value
+            count += len(found)
+            bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+        if not count:
+            self.report({"ERROR"}, "Select a face inside the area first")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Area of {count} face(s)")
+        return {"FINISHED"}
+
+
 class LIVEBEVEL_OT_Select(Operator):
     """Select all marked edges, e.g. to bake them with Cycles instead"""
     bl_idname = "livebevel.select"
@@ -1110,12 +1241,19 @@ class LIVEBEVEL_OT_Bake(Operator):
         return True
 
     def execute(self, context):
-        try:
-            image = refresh(context)
-        except Exception as error:
-            traceback.print_exc()
-            self.report({"ERROR"}, f"Live bevel failed: {error}")
-            return {"CANCELLED"}
+        material = context.scene.live_bevel.material
+        image = material and bpy.data.images.get(f"{material.name}_normal{LIVE_SUFFIX}")
+        if _preview_rendering():
+            if _dirty or image is None:
+                self.report({"WARNING"}, "The preview is still updating, try again")
+                return {"CANCELLED"}
+        else:
+            try:
+                image = refresh(context)
+            except Exception as error:
+                traceback.print_exc()
+                self.report({"ERROR"}, f"Live bevel failed: {error}")
+                return {"CANCELLED"}
         bake_tools._save_image(image, image.name)
         self.report({"INFO"}, f"Saved '{image.name}.tga' to /bakes/")
         return {"FINISHED"}
@@ -1159,6 +1297,17 @@ class LIVEBEVEL_PT_Main(Panel):
         col.prop(settings, "cover")
         col.prop(settings, "blend")
 
+        col = layout.column(align=True)
+        row = col.row(align=True)
+        row.prop(settings, "clean", toggle=True, icon="BRUSH_DATA")
+        sub = row.row(align=True)
+        sub.enabled = settings.clean
+        sub.prop(settings, "clean_size", text="Max")
+        row = col.row(align=True)
+        row.operator(LIVEBEVEL_OT_Area.bl_idname, text="Clean Area").action = "CLEAN"
+        row.operator(LIVEBEVEL_OT_Area.bl_idname, text="Keep Detail").action = "KEEP"
+        row.operator(LIVEBEVEL_OT_Area.bl_idname, text="", icon="LOOP_BACK").action = "AUTO"
+
         if settings.enabled and settings.material:
             main = _main_map(settings.material)
             geo = _cache.get("geo")
@@ -1182,6 +1331,7 @@ classes = (
     LIVEBEVEL_Props,
     LIVEBEVEL_OT_Toggle,
     LIVEBEVEL_OT_Mark,
+    LIVEBEVEL_OT_Area,
     LIVEBEVEL_OT_Select,
     LIVEBEVEL_OT_Bake,
     LIVEBEVEL_PT_Main,

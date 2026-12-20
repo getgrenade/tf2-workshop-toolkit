@@ -83,6 +83,7 @@ HELP_TEXT = {
         "In Edit Mode select edges, then Mark Bevel. The preview starts by itself.",
         "Drag Radius, Strength, Cover or Blend and watch the 3D viewport.",
         "Mark again with another Size (bottom left) for wider or narrower edges.",
+        "Clean Inside ignores the normal map in areas surrounded by marked edges.",
         "Works with or without a normal map. The mesh and main map are not changed.",
         "Save to /bakes/ writes {material}_normal_live.tga, exactly as shown.",
     ),

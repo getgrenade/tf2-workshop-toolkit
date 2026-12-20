@@ -275,6 +275,8 @@ Bevels edges in the normal map live in the 3D viewport, with or without a normal
 - **Radius** — width of the rounded edge, in Blender units
 - **Strength** — lower keeps some of the hard edge
 - **Cover / Blend** — as under Bevel Normal above
+- **Clean Inside** — ignore the main normal map in areas completely surrounded by marked edges, such as a recessed panel between edge loops. They get clean shading plus the bevels. **Max** leaves larger areas alone, as a share of the mesh's surface
+- **Clean Area / Keep Detail** — decide for single areas: select a face inside one and press a button. The arrow makes it automatic again
 - **Live Preview** — turn off to go back to the normal map shown before
 
 Marks are stored on the mesh as the edge attribute `tf2_live_bevel`; sharp edges and shading stay as they are. The main `{material}_normal` is only read, and stamps made with Bake Selected Bevels are separate and not included.
