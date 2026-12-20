@@ -23,6 +23,7 @@ _MODULE_NAMES = (
     "weight_radius",
     "weight_tools",
     "bake_tools",
+    "live_bevel",
     "preferences",
     "workflow_ui",
 )

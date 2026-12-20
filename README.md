@@ -71,7 +71,7 @@ add-ons enabled, including Player Model Quick Loader.
 
 ## Panels
 
-The addon lives in `View3D → Sidebar (N) → WS Toolkit`. It's split into five panels.
+The addon lives in `View3D → Sidebar (N) → WS Toolkit`. It's split into six panels.
 Each panel has a small **?** button for a quick guide. Click a **BASE** badge
 to learn about reference mercs. Hover compact controls for explanations.
 
@@ -262,6 +262,24 @@ Buttons under the bake button: **Undo last** stamp, **Rebuild** (recomposes `_be
 Stamps are kept in packed `{material}_normal_bevel_layer` and `{material}_normal_bevel_ref` images, so re-baking the main normal map automatically rebuilds `_bevels` with your stamps on top.
 
 ---
+
+### Live Bevel (Experimental)
+
+Bevels edges in the normal map live in the 3D viewport, with or without a normal map already on the low poly.
+
+1. Enter Edit Mode on the low mesh, select edges (or faces, for their outline) and press **Mark Bevel**. The preview starts and the viewport switches to Material Preview. Marked edges are drawn in blue.
+2. Drag the settings and watch the result. Editing the mesh updates it too.
+3. **Save to /bakes/** writes `{material}_normal_live.tga`, exactly as shown.
+
+- **Mark Bevel / Clear** — add or remove the bevel on the selected edges, at any time. To give some edges a wider or narrower bevel, change **Size** in the Mark Bevel box at the bottom left of the viewport
+- **Radius** — width of the rounded edge, in Blender units
+- **Strength** — lower keeps some of the hard edge
+- **Cover / Blend** — as under Bevel Normal above
+- **Live Preview** — turn off to go back to the normal map shown before
+
+Marks are stored on the mesh as the edge attribute `tf2_live_bevel`; sharp edges and shading stay as they are. The main `{material}_normal` is only read, and stamps made with Bake Selected Bevels are separate and not included.
+
+The bevel is calculated on the graphics card from the mesh itself, so it doesn't depend on the view and has no noise. It matches the Cycles Bevel shader closely, but ignores other objects. The select button next to **Clear** selects all marked edges, e.g. to bake them with Cycles instead.
 
 ## Hotkeys
 

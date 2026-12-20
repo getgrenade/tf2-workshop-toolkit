@@ -332,7 +332,7 @@ def _without_own_normal_map(bake_sets, img_name):
     """
     from .reproject import upstream_image
 
-    own = {img_name, _bevel_names(img_name)[1]}
+    own = {img_name, _bevel_names(img_name)[1], img_name + LIVE_SUFFIX}
     materials = {slot.material for bset in bake_sets
                  for obj in (bset["low"], *bset["highs"])
                  for slot in obj.material_slots if slot.material}
@@ -440,6 +440,8 @@ def _run_bake_sets(operator, context, bake_sets, img_name, props):
         bevels_img = _rebuild_bevels(bake_img)
         if bevels_img is not None and props.save_external:
             _save_image(bevels_img, bevels_img.name)
+        from . import live_bevel
+        live_bevel.main_map_baked(bake_img)
     finally:
         for obj, records in all_records.items():
             _cleanup_obj(obj, records)
@@ -513,6 +515,7 @@ class BAKE_OT_TangentNormal(Operator):
 BEVEL_LAYER_SUFFIX  = "_bevel_layer"
 BEVEL_REF_SUFFIX    = "_bevel_ref"
 BEVEL_RESULT_SUFFIX = "_bevels"
+LIVE_SUFFIX         = "_live"      # written by live_bevel.py
 _BEVEL_MIN_CHANGE   = 0.02  # normal change that counts as real bevel detail
 
 # One step of undo per layer image, kept in memory: {session_uid: (layer, ref) pixels}.
@@ -659,6 +662,8 @@ def _rebuild_bevels(base_img):
     layer = _get_bevel_image(base_img, layer_name)
     if layer is None:
         return None
+    # While _bevels is shown nothing else uses the main map; keep it on save.
+    base_img.use_fake_user = True
     ref = _get_bevel_image(base_img, _bevel_ref_name(base_img.name))
     base, lay = _read_pixels(base_img), _read_pixels(layer)
     if ref is not None:
@@ -856,8 +861,15 @@ def _sharpen_edges(obj, edge_indices):
     Mark edges sharp on the temporary bevel source. The Bevel shader rounds
     shading normals, so it sees nothing to round on a smooth edge.
     """
+    _sharpen_mesh(obj.data, edge_indices)
+    for mod in obj.modifiers:
+        if mod.type == "WEIGHTED_NORMAL":
+            mod.keep_sharp = True
+
+
+def _sharpen_mesh(mesh, edge_indices):
+    """Mark edges sharp, keeping custom normals away from them."""
     import numpy as np
-    mesh = obj.data
 
     def corner_normals():
         out = np.empty(len(mesh.loops) * 3, dtype=np.float32)
@@ -877,9 +889,6 @@ def _sharpen_edges(obj, edge_indices):
         chosen = np.isin(verts, [v for i in edge_indices for v in mesh.edges[i].vertices])
         custom[chosen] = corner_normals()[chosen]
         mesh.normals_split_custom_set(custom.tolist())
-    for mod in obj.modifiers:
-        if mod.type == "WEIGHTED_NORMAL":
-            mod.keep_sharp = True
 
 
 def _bake_bevel_pass(context, obj, base_img, props, edge_indices, near):
@@ -1188,9 +1197,9 @@ def _swap_viewport_normal(context, img):
     from .reproject import normal_texture
 
     base = img.name
-    if base.endswith(BEVEL_RESULT_SUFFIX):
-        base = base[:-len(BEVEL_RESULT_SUFFIX)]
-    pair = {base, _bevel_names(base)[1]}
+    for suffix in (BEVEL_RESULT_SUFFIX, LIVE_SUFFIX):
+        base = base.removesuffix(suffix)
+    pair = {base, _bevel_names(base)[1], base + LIVE_SUFFIX}
 
     objs = list(context.selected_objects)
     if context.active_object and context.active_object not in objs:

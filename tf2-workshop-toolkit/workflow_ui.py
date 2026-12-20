@@ -79,6 +79,13 @@ HELP_TEXT = {
         "It writes {material}_normal_bevels; the main normal map is untouched.",
         "Use Y- for TF2. Save your .blend to write textures to disk.",
     ),
+    "LIVE_BEVEL": (
+        "In Edit Mode select edges, then Mark Bevel. The preview starts by itself.",
+        "Drag Radius, Strength, Cover or Blend and watch the 3D viewport.",
+        "Mark again with another Size (bottom left) for wider or narrower edges.",
+        "Works with or without a normal map. The mesh and main map are not changed.",
+        "Save to /bakes/ writes {material}_normal_live.tga, exactly as shown.",
+    ),
 }
 
 
